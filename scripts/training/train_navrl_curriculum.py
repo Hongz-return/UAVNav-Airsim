@@ -260,6 +260,8 @@ def run_course(args):
     if warmup:
         rules["decide"] = partial(rules["decide"], inclusive=True)
     stepped_training = args.step_mode == "stepped"
+    eval_step_mode = args.step_mode if args.eval_step_mode == "match" else args.eval_step_mode
+    stepped_evaluation = eval_step_mode == "stepped"
     training_ports = list(range(args.first_port, args.first_port + args.instances))
     evaluation_ports = list(range(training_ports[-1] + 1, training_ports[-1] + 1 + args.eval_instances))
     template = load_settings(args.ue_project.parent / "Config" / "AirSim.settings.json")
@@ -283,7 +285,7 @@ def run_course(args):
         "evaluation_ports": evaluation_ports, "first_evaluation_step": args.first_eval_step,
         "clock_speed": args.clock_speed,
         "training_step_mode": args.step_mode,
-        "evaluation_step_mode": "stepped",
+        "evaluation_step_mode": eval_step_mode,
         "episodes_per_round": rules["EPISODES_PER_ROUND"],
         ("success_rate_at_least" if warmup else "success_rate_strictly_above"): rules["SUCCESS_RATE_THRESHOLD"],
         "fixed_first": warmup, "fixed_routes": fixed_routes, "total_steps_limit": args.total_steps,
@@ -310,7 +312,7 @@ def run_course(args):
             "overlap_updates": args.overlap_updates and args.instances > 1,
         }})
         cfg.set("navrl_forest", "goal_dir", str(stage_dir).replace("%", "%%"))
-        evaluation_cfg = stage_config(stage)
+        evaluation_cfg = stage_config(stage, synchronous_steps=stepped_evaluation)
         evaluation_cfg.remove_option("navrl_forest", "goal_dir")
         evaluation_cfg.set("airsim", "rpc_port", str(evaluation_ports[0]))
         evaluation_cfg.set("airsim", "timeout_value", "45")
@@ -362,7 +364,7 @@ def run_course(args):
         print(f"[NavRL] Stage {stage.number} {stage.static_count}+{stage.dynamic_count}: {stage.map_path}", flush=True)
         print(f"[NavRL] {args.instances} training instance(s), {args.clock_speed:g}x, {args.step_mode}, "
               f"fast_history={args.fast_history}, overlap_updates={cfg.getboolean('DRL', 'overlap_updates')}; "
-              "independent evaluation uses stepped control", flush=True)
+              f"independent evaluation uses {eval_step_mode} control", flush=True)
         if args.eval_instances > 1:
             spent, final_checkpoint = run_alternating_stage(
                 args, stage, stage_dir, settings, cfg, training_ports, callback, training_args, resume, budget)
@@ -400,6 +402,8 @@ def parse_args(argv=None):
                         help="AirSim clock multiplier for training and evaluation (default: 2)")
     parser.add_argument("--step-mode", choices=("realtime", "stepped"), default="realtime",
                         help="Run the training worlds continuously or pause after every action")
+    parser.add_argument("--eval-step-mode", choices=("match", "realtime", "stepped"), default="match",
+                        help="Evaluation stepping mode (default: match --step-mode)")
     parser.add_argument("--fast-history", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--overlap-updates", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--run-dir", type=Path)

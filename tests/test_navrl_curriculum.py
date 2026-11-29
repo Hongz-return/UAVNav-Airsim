@@ -6,11 +6,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from typing import NamedTuple
 import unittest
 import torch
 from unittest.mock import Mock, call, patch
 
-from scripts.training.train_navrl_curriculum import ForestPromotion, launch_stage, load_protocol, run_alternating_stage
+from scripts.training.train_navrl_curriculum import ForestPromotion, launch_stage, load_protocol, parse_args, run_alternating_stage, run_course
 from tools.navrl_forest_runtime import fixed_forest_routes
 
 
@@ -51,6 +52,64 @@ class ForestProtocolTests(unittest.TestCase):
             launch_stage(args, stage, [41811], Path("run"), Path("settings.json"))
         self.assertIsNone(launch.call_args.kwargs["editor_project"])
         self.assertIn("-NoVSync", launch.call_args.kwargs["unreal_args"])
+
+    def test_evaluation_step_mode_matches_training_by_default_and_allows_override(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project_dir = root / "ue"
+            (project_dir / "Config").mkdir(parents=True)
+            project = project_dir / "Ch4Tunnel.uproject"
+            project.touch()
+            (project_dir / "Config/AirSim.settings.json").write_text(
+                json.dumps({"Vehicles": {"SimpleFlight": {"Cameras": {"0": {}}}}}), encoding="utf-8",
+            )
+            ue_exe = root / "Ch4Tunnel.exe"
+            ue_exe.touch()
+
+            def fake_alt(args, stage, stage_dir, settings, cfg, ports, gate, training_args, resume, budget):
+                return budget, stage_dir / "done.zip"
+
+            class _Stage(NamedTuple):
+                number: int
+                map_path: str
+                static_count: int
+                dynamic_count: int
+
+            rules = {
+                "STAGES": (_Stage(1, "/Game/Training/Maps/v3", 120, 20),),
+                "V2_ROUTE_PORTALS": (22.0, (-12.0, 0.0, 12.0), 0.75),
+                "EPISODES_PER_ROUND": 50,
+                "SUCCESS_RATE_THRESHOLD": 0.8,
+                "CONSECUTIVE_PASSES": 2,
+                "decide": lambda stage, rows, inclusive=False: {"decision": "stay"},
+                "evaluation_scenarios": lambda stage, round_id: {"scenarios": []},
+            }
+            for idx, extra in enumerate(([], ["--eval-step-mode", "stepped"])):
+                run_dir = root / f"run_{idx}"
+                args = parse_args([
+                    "--ue-project", str(project), "--ue-exe", str(ue_exe),
+                    "--run-dir", str(run_dir), "--total-steps", "8", "--stage-steps", "8",
+                    "--eval-every", "4", *extra,
+                ])
+                with patch("scripts.training.train_navrl_curriculum.load_protocol", return_value=rules), \
+                     patch("scripts.training.train_navrl_curriculum.run_alternating_stage", side_effect=fake_alt):
+                    # Capture evaluation_cfg by intercepting forest_config
+                    from tools.navrl_forest_runtime import forest_config as real_fc
+                    eval_cfgs = []
+
+                    def spy_fc(*a, **kw):
+                        res = real_fc(*a, **kw)
+                        eval_cfgs.append(res.getboolean("airsim", "synchronous_steps"))
+                        return res
+
+                    with patch("scripts.training.train_navrl_curriculum.forest_config", side_effect=spy_fc):
+                        run_course(args)
+                meta = json.loads((run_dir / "curriculum.json").read_text(encoding="utf-8"))
+                expected_eval = "realtime" if idx == 0 else "stepped"
+                self.assertEqual(meta["training_step_mode"], "realtime")
+                self.assertEqual(meta["evaluation_step_mode"], expected_eval)
+                # spy_fc calls: [0]=validation, [1]=training cfg, [2]=evaluation cfg
+                self.assertEqual(eval_cfgs[1:], [False, idx == 1])
 
     def test_default_loads_full_field_and_explicit_versions_resolve_older_maps(self):
         with TemporaryDirectory() as tmp:
