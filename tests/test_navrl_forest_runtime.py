@@ -57,6 +57,11 @@ class NavRLForestRouteTests(unittest.TestCase):
         self.assertEqual(version2.getfloat("reward", "progress_scale"), 0.6)
         self.assertEqual(version2.getfloat("reward", "reward_timeout"), -25.0)
         self.assertEqual(version2.getfloat("DRL", "min_ent_coef"), 0.02)
+        custom = forest_config(version2, stage, route_portals=self.portals)
+        version2.set("DRL", "min_ent_coef", "0.005")
+        annealed = forest_config(version2, stage, route_portals=self.portals)
+        self.assertEqual(custom.getfloat("DRL", "min_ent_coef"), 0.02)
+        self.assertEqual(annealed.getfloat("DRL", "min_ent_coef"), 0.005)
 
 
 if __name__ == "__main__":

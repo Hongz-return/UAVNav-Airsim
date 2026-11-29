@@ -111,7 +111,7 @@ def forest_config(base, stage, *, route_portals=None, synchronous_steps=True, ac
             "altitude_deviation_weight": 0.15,
         },
         "DRL": {
-            "min_ent_coef": 0.02,
+            "min_ent_coef": base.getfloat("DRL", "min_ent_coef", fallback=0.02),
         },
         "perception": {"virtual_ceiling_prob": 0.0},
         "airsim": {
